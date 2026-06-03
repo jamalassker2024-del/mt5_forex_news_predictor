@@ -1,110 +1,138 @@
 //+------------------------------------------------------------------+
-//|                                   CRYPTO_NEWS_SENTIMENT_EA_v2.mq5|
-//|             Free News Sentiment Strategy - No API Key Required   |
-//|             Uses cryptocurrency.cv free API (200+ sources, unlim) |
+//|                                   FOREX_NEWS_SENTIMENT_EA_v1.mq5 |
+//|                               Yahoo Finance News Sentiment       |
+//|                               Free RSS Feeds - No API Key Needed |
+//|                               DESIGNED FOR FOREX & GOLD          |
 //+------------------------------------------------------------------+
 #property copyright "News Sentiment Strategy"
-#property version   "2.0"
+#property version   "1.0"
 #property strict
 
 #include <Trade/Trade.mqh>
 
 //=== INPUTS ========================================================
-input group "=== API Settings ==="
-input string InpNewsURL          = "https://cryptocurrency.cv/api/news"; // Free news API
-input int    InpRefreshMinutes   = 5;                                    // Refresh news every 5 minutes
-input int    InpMaxArticles      = 30;                                   // Max articles to analyze per fetch
+input group "=== Yahoo Finance Settings ==="
+input string   InpNewsURL1         = "https://finance.yahoo.com/news/rssindex";
+input string   InpNewsURL2         = "https://feeds.finance.yahoo.com/rss/2.0/headline?s=USD";
+input string   InpNewsURL3         = "https://feeds.finance.yahoo.com/rss/2.0/headline?s=EURO";
+input int      InpRefreshMinutes   = 5;
+input int      InpMaxArticles      = 100;
 
-input group "=== Keyword Scoring ==="
-// Bearish/Fear keywords (oversold = BUY signal - Contrarian)
-input string InpFearKeywords     = "crash,sell,dead,crackdown,liquidation,panic,capitulation,plunge";
-// Bullish/Greed keywords (overbought = SELL signal - Contrarian)
-input string InpGreedKeywords    = "moon,mooning,ath,all time high,bull run,hodl,pump,skyrocket,fomo";
+input group "=== Forex/Gold Keywords to Track ==="
+input string   InpForexSearch      = "dollar,forex,currency,euro,gbp,jpy,gold,silver,xauusd,fed,interest rates,inflation";
+input string   InpFearKeywords     = "crash,plunge,bloodbath,liquidation,panic,sell,dead,worst,fear,fears,fearful,scared,terrified,horror,disaster,collapse,freefall,drop,plummet,tanking,bleeding,bloody,red,loss,losses,suffer,suffering,pain,painful,capitulation,surrender,give up,oversold,despair,gloom,doom,dark,negative,bearish,bear,recession,depression,crisis,bankrupt,bankruptcy,failed,failure,breakdown,meltdown,unraveling,weak,weakening,decline,downturn,slump,contraction,hard landing,stall,stagnation,volatility,turbulence,uncertainty,risk off,safe haven";
+input string   InpGreedKeywords    = "surge,soars,soaring,rocket,rocketing,boom,booming,gain,gains,profit,profits,win,winning,winner,bullish,bull,optimistic,optimism,excited,excitement,euphoria,peak,top,high,new high,breakout,breakthrough,rip,ripping,launch,massive,huge,monster,insane,crazy,wild,unstoppable,strong,strengthening,rally,rallies,upside,momentum,risk on,hawkish,tightening,hike,raise,increase,higher";
 
-input group "=== Sentiment Thresholds ==="
-input double InpBuyThreshold     = -0.3; // BUY when sentiment <= -0.3
-input double InpSellThreshold    = 0.3;  // SELL when sentiment >= 0.3
-input int    InpMinKeywordMatches = 2;   // Minimum keywords to trigger
+input group "=== Sentiment Thresholds (AGGRESSIVE) ==="
+input double   InpBuyThreshold     = -0.05;    // Any fear triggers BUY (for safe havens like Gold, USD)
+input double   InpSellThreshold    = 0.05;     // Any greed triggers SELL
+input int      InpMinKeywordMatches = 1;       // Single keyword can trigger trade
 
 input group "=== Risk Management ==="
-input double InpRiskPercent      = 0.5; // Risk 0.5% per trade
-input double InpATRMultiplierSL  = 1.5; // Stop = ATR * 1.5
-input double InpATRMultiplierTP  = 2.5; // Take = ATR * 2.5
-input int    InpATRPeriod        = 14;
-input int    InpMaxDailyTrades   = 5;
-input int    InpMagicNumber      = 888999;
+input double   InpRiskPercent      = 0.5;
+input double   InpATRMultiplierSL  = 1.2;      // Tighter for Forex
+input double   InpATRMultiplierTP  = 2.0;      // 1:1.66 risk reward
+input int      InpATRPeriod        = 14;
+input int      InpMaxDailyTrades   = 10;
+input int      InpMaxConcurrentOrders = 5;     // Max 5 concurrent positions
+input int      InpMagicNumber      = 888999;
 
-input group "=== Technical Filter ==="
-input bool   InpUseTrendFilter   = true; // Only trade with 200 EMA trend
-input int    InpTrendEMA         = 200;
+input group "=== Technical Filter (OPTIONAL) ==="
+input bool     InpUseTrendFilter   = false;
+input int      InpTrendEMA         = 200;
 
 //=== GLOBAL VARIABLES ==============================================
-CTrade trade;
-int atrHandle, trendHandle;
-datetime lastNewsFetch;
-datetime currentDay;
-int dailyTrades;
-double currentSentiment;
-int fearMatchCount;
-int greedMatchCount;
+CTrade    trade;
+int       atrHandle, trendHandle;
+datetime  lastNewsFetch;
+datetime  currentDay;
+int       dailyTrades;
+double    currentSentiment;
+int       fearMatchCount;
+int       greedMatchCount;
 
-// Keyword arrays
-string fearKeywords[];
-string greedKeywords[];
+string    fearKeywords[];
+string    greedKeywords[];
 
 //+------------------------------------------------------------------+
 //| INITIALIZATION                                                   |
 //+------------------------------------------------------------------+
 int OnInit()
 {
-   // Create indicators
    atrHandle = iATR(_Symbol, PERIOD_CURRENT, InpATRPeriod);
    trendHandle = iMA(_Symbol, PERIOD_CURRENT, InpTrendEMA, 0, MODE_EMA, PRICE_CLOSE);
 
    if(atrHandle == INVALID_HANDLE || trendHandle == INVALID_HANDLE)
    {
-      Print(" Indicator creation failed");
+      Print("Indicator creation failed");
       return INIT_FAILED;
    }
 
    trade.SetExpertMagicNumber(InpMagicNumber);
    trade.SetDeviationInPoints(50);
 
-   // Parse keyword inputs into arrays
    ParseKeywords(InpFearKeywords, fearKeywords);
    ParseKeywords(InpGreedKeywords, greedKeywords);
 
    Print("══════════════════════════════════════════════════════════════");
-   Print("  CRYPTO NEWS SENTIMENT EA - FULLY FREE (MQL5)");
-   Print("  News Source: cryptocurrency.cv (200+ sources)");
-   Print("  No API Key Required | Unlimited Requests");
-   Print("  Strategy: Contrarian Sentiment Trading");
+   Print("FOREX & GOLD NEWS SENTIMENT EA v1.0 - YAHOO FINANCE");
+   Print("Free RSS Feeds - No API Key Required");
+   Print("Designed for: EURUSD, GBPUSD, XAUUSD, USDJPY");
+   Print("Refresh every ", InpRefreshMinutes, " minutes");
    Print("══════════════════════════════════════════════════════════════");
-   Print("");
-   Print(" FEAR Keywords (", ArraySize(fearKeywords), "): ", InpFearKeywords);
-   Print(" GREED Keywords (", ArraySize(greedKeywords), "): ", InpGreedKeywords);
+   Print("FEAR Keywords: ", ArraySize(fearKeywords), " keywords loaded");
+   Print("GREED Keywords: ", ArraySize(greedKeywords), " keywords loaded");
+   Print("Buy Threshold: ", InpBuyThreshold, " | Sell Threshold: ", InpSellThreshold);
+   Print("Min Keyword Matches: ", InpMinKeywordMatches);
+   Print("Trend Filter: ", InpUseTrendFilter ? "ON" : "OFF");
+   Print("Max Concurrent Orders: ", InpMaxConcurrentOrders);
    Print("");
 
-   // Initial news fetch
    FetchNewsAndAnalyze();
    lastNewsFetch = TimeCurrent();
+   currentDay = TimeCurrent() / 86400;
+   dailyTrades = 0;
 
    return INIT_SUCCEEDED;
 }
 
 //+------------------------------------------------------------------+
-//| PARSE KEYWORDS FROM INPUT STRING                                 |
+//| COUNT CONCURRENT POSITIONS                                       |
+//+------------------------------------------------------------------+
+int CountConcurrentPositions()
+{
+   int count = 0;
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+   {
+      ulong ticket = PositionGetTicket(i);
+      if(ticket > 0)
+      {
+         if(PositionGetString(POSITION_SYMBOL) == _Symbol && 
+            PositionGetInteger(POSITION_MAGIC) == InpMagicNumber)
+         {
+            count++;
+         }
+      }
+   }
+   return count;
+}
+
+//+------------------------------------------------------------------+
+//| PARSE KEYWORDS                                                   |
 //+------------------------------------------------------------------+
 void ParseKeywords(string input_str, string &output[])
 {
    string temp[];
-   ushort separator = StringGetCharacter(",", 0);
-   int count = StringSplit(input_str, separator, temp);
+   int count = StringSplit(input_str, ',', temp);
    ArrayResize(output, count);
 
    for(int i = 0; i < count; i++)
    {
-      output[i] = StrTrim(StrToLower(temp[i]));
+      string s = temp[i];
+      StringTrimLeft(s);
+      StringTrimRight(s);
+      s = ToLower(s);
+      output[i] = s;
    }
 }
 
@@ -113,218 +141,267 @@ void ParseKeywords(string input_str, string &output[])
 //+------------------------------------------------------------------+
 void OnTick()
 {
-   // Daily reset
    datetime today = TimeCurrent() / 86400;
    if(today != currentDay)
    {
       currentDay = today;
       dailyTrades = 0;
-      Print(" New trading day - Sentiment monitoring active");
+      Print("New trading day started");
    }
 
-   // Trade limits
+   // Check limits
    if(dailyTrades >= InpMaxDailyTrades) return;
-   if(PositionsTotal() >= 1) return;
+   if(CountConcurrentPositions() >= InpMaxConcurrentOrders) return;
 
-   // Refresh news periodically
    if(TimeCurrent() - lastNewsFetch >= InpRefreshMinutes * 60)
    {
       FetchNewsAndAnalyze();
       lastNewsFetch = TimeCurrent();
    }
 
-   // Get trading signal from sentiment
    int signal = GetSentimentSignal();
-
-   if(signal != 0)
-   {
-      ExecuteTrade(signal);
-   }
+   if(signal != 0) ExecuteTrade(signal);
 }
 
 //+------------------------------------------------------------------+
-//| FETCH NEWS AND ANALYZE SENTIMENT                                 |
+//| FETCH NEWS FROM YAHOO FINANCE RSS - 7 PARAMETER VERSION          |
 //+------------------------------------------------------------------+
-void FetchNewsAndAnalyze()
+string FetchYahooRSS(string url)
 {
-   string response = FetchNewsFromAPI();
+   char post[];
+   char result[];
+   string result_headers;
 
-   if(response == "")
-   {
-      Print(" Failed to fetch news. Using cached sentiment.");
-      return;
-   }
-
-   // Reset counters
-   fearMatchCount = 0;
-   greedMatchCount = 0;
-   int articlesAnalyzed = 0;
-
-   // Simple parsing - look for titles in the JSON response
-   int titlePos = 0;
-   int articlesChecked = 0;
-
-   while(titlePos >= 0 && articlesChecked < InpMaxArticles)
-   {
-      titlePos = StringFind(response, "\"title\":\"", titlePos);
-      if(titlePos < 0) break;
-
-      titlePos += 9; // Move past "title":" 
-      int endPos = StringFind(response, "\",", titlePos); 
-      if(endPos < 0) endPos = StringFind(response, "\"}", titlePos); 
-      if(endPos < 0) break; 
-      
-      string title = StringSubstr(response, titlePos, endPos - titlePos); 
-      // Analyze this headline 
-      AnalyzeHeadline(title); 
-      articlesAnalyzed++; 
-      articlesChecked++; 
-   }
-
-   // Calculate overall sentiment (-1 to +1)
-   int totalMatches = fearMatchCount + greedMatchCount;
-   if(totalMatches > 0)
-   {
-      currentSentiment = (greedMatchCount - fearMatchCount) / (double)totalMatches;
-   }
-   else
-   {
-      currentSentiment = 0;
-   }
-
-   Print("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━");
-   Print(" NEWS SENTIMENT UPDATE - ", TimeToString(TimeCurrent()));
-   Print(" Articles Analyzed: ", articlesAnalyzed);
-   Print(" Fear Keywords Found: ", fearMatchCount);
-   Print(" Greed Keywords Found: ", greedMatchCount);
-   Print(" Sentiment Score: ", DoubleToString(currentSentiment, 2), " (-1=Fear, +1=Greed)");
-
-   if(currentSentiment <= InpBuyThreshold)
-      Print(" SIGNAL: EXTREME FEAR -> Contrarian BUY signal");
-   else if(currentSentiment >= InpSellThreshold)
-      Print(" SIGNAL: EXTREME GREED -> Contrarian SELL signal");
-   else
-      Print(" SIGNAL: NEUTRAL - No trade");
-
-   Print("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━");
-}
-
-//+------------------------------------------------------------------+
-//| FETCH NEWS FROM FREE API - CORRECTED VERSION                     |
-//+------------------------------------------------------------------+
-string FetchNewsFromAPI()
-{
-   string cookie = "";
-   string referer = "";
-
-   uchar post[];
-   uchar result[];
-
-   string response_headers;
-
-   ArrayResize(post,0);
-
+   ArrayResize(post, 0);
    ResetLastError();
 
-   int res = WebRequest(
-      "GET",
-      InpNewsURL,
-      cookie,
-      referer,
-      5000,
-      post,
-      result,
-      response_headers
-   );
+   Print("Fetching RSS from: ", url);
+
+   int res = WebRequest("GET", url, "", 10000, post, result, result_headers);
 
    if(res == -1)
    {
-      Print("WebRequest failed. Error: ", GetLastError());
+      Print("WebRequest failed for: ", url, " | Error: ", GetLastError());
+      if(GetLastError() == 4014)
+         Print("Enable WebRequest: Tools > Options > Expert Advisors > Allow WebRequest");
       return "";
    }
 
    if(res != 200)
    {
-      Print("HTTP Error: ", res);
+      Print("HTTP Error: ", res, " for URL: ", url);
       return "";
    }
 
-   return CharArrayToString(result);
+   string data = CharArrayToString(result);
+   Print("Received ", StringLen(data), " bytes from: ", url);
+   return data;
 }
+
 //+------------------------------------------------------------------+
-//| ANALYZE HEADLINE FOR KEYWORDS                                    |
+//| FETCH AND COMBINE ALL RSS FEEDS                                  |
+//+------------------------------------------------------------------+
+string FetchAllYahooNews()
+{
+   string allData = "";
+   string data = "";
+   
+   data = FetchYahooRSS(InpNewsURL1);
+   if(data != "") allData = allData + data;
+   
+   data = FetchYahooRSS(InpNewsURL2);
+   if(data != "") allData = allData + data;
+   
+   data = FetchYahooRSS(InpNewsURL3);
+   if(data != "") allData = allData + data;
+   
+   return allData;
+}
+
+//+------------------------------------------------------------------+
+//| FETCH NEWS AND ANALYZE SENTIMENT - IMPROVED SENSITIVITY          |
+//+------------------------------------------------------------------+
+void FetchNewsAndAnalyze()
+{
+   Print("Fetching Yahoo Finance news...");
+   string response = FetchAllYahooNews();
+
+   if(response == "")
+   {
+      Print("Failed to fetch news from all RSS feeds");
+      return;
+   }
+
+   fearMatchCount = 0;
+   greedMatchCount = 0;
+   int articlesAnalyzed = 0;
+   
+   int titlePos = 0;
+   int articlesChecked = 0;
+   
+   while(titlePos >= 0 && articlesChecked < InpMaxArticles)
+   {
+      titlePos = StringFind(response, "<title>", titlePos);
+      if(titlePos < 0) break;
+      
+      titlePos = titlePos + 7;
+      
+      int endPos = StringFind(response, "</title>", titlePos);
+      if(endPos < 0) break;
+      
+      string title = StringSubstr(response, titlePos, endPos - titlePos);
+      
+      if(StringFind(title, "Yahoo") >= 0 || StringFind(title, "RSS") >= 0 || StringLen(title) < 5)
+      {
+         titlePos = endPos;
+         articlesChecked++;
+         continue;
+      }
+      
+      title = ReplaceString(title, "&amp;", "&");
+      title = ReplaceString(title, "&lt;", "<");
+      title = ReplaceString(title, "&gt;", ">");
+      title = ReplaceString(title, "&quot;", "\"");
+      title = ReplaceString(title, "&#39;", "'");
+      title = ReplaceString(title, "&#x2F;", "/");
+      
+      string lowerTitle = ToLower(title);
+      bool isForex = false;
+      
+      string forexKeywords[20];
+      int forexCount = StringSplit(InpForexSearch, ',', forexKeywords);
+      
+      for(int i = 0; i < forexCount; i++)
+      {
+         string kw = forexKeywords[i];
+         StringTrimLeft(kw);
+         StringTrimRight(kw);
+         if(StringFind(lowerTitle, kw) >= 0)
+         {
+            isForex = true;
+            break;
+         }
+      }
+      
+      if(isForex && StringLen(title) > 10 && StringLen(title) < 500)
+      {
+         AnalyzeHeadline(title);
+         articlesAnalyzed++;
+      }
+      
+      articlesChecked++;
+      titlePos = endPos;
+   }
+   
+   // IMPROVED SENTIMENT CALCULATION - MORE SENSITIVE
+   int totalMatches = fearMatchCount + greedMatchCount;
+   
+   if(totalMatches > 0)
+   {
+      // Calculate raw sentiment (-1 to +1)
+      double rawSentiment = (greedMatchCount - fearMatchCount) / (double)totalMatches;
+      
+      // Apply sensitivity multiplier to make small differences count
+      double sensitivity = MathMin(1.5, 1.0 + (1.0 / (totalMatches + 1)));
+      
+      currentSentiment = rawSentiment * sensitivity;
+      
+      // Clamp to -1 to +1 range
+      if(currentSentiment > 1.0) currentSentiment = 1.0;
+      if(currentSentiment < -1.0) currentSentiment = -1.0;
+   }
+   else
+   {
+      currentSentiment = 0;
+   }
+   
+   Print("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━");
+   Print("NEWS SENTIMENT UPDATE - ", TimeToString(TimeCurrent()));
+   Print("Source: Yahoo Finance");
+   Print("Articles Analyzed: ", articlesAnalyzed);
+   Print("Fear Keywords Found: ", fearMatchCount);
+   Print("Greed Keywords Found: ", greedMatchCount);
+   Print("Raw Sentiment: ", DoubleToString((greedMatchCount - fearMatchCount) / (double)MathMax(1, totalMatches), 2));
+   Print("Adjusted Sentiment: ", DoubleToString(currentSentiment, 2), " (-1=Fear, +1=Greed)");
+   Print("Current Open Positions: ", CountConcurrentPositions(), "/", InpMaxConcurrentOrders);
+   Print("Daily Trades Used: ", dailyTrades, "/", InpMaxDailyTrades);
+   
+   if(currentSentiment <= InpBuyThreshold)
+      Print("SIGNAL: EXTREME FEAR -> Contrarian BUY (Safe havens: Gold, USD, JPY)");
+   else if(currentSentiment >= InpSellThreshold)
+      Print("SIGNAL: EXTREME GREED -> Contrarian SELL (Risk currencies: EUR, GBP, AUD)");
+   else
+      Print("SIGNAL: NEUTRAL - No trade");
+   
+   Print("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━");
+}
+
+//+------------------------------------------------------------------+
+//| ANALYZE HEADLINE                                                 |
 //+------------------------------------------------------------------+
 void AnalyzeHeadline(string headline)
 {
-   string lowerHeadline = StrToLower(headline);
-
-   // Check fear keywords
+   string lowerHeadline = ToLower(headline);
+   
    for(int i = 0; i < ArraySize(fearKeywords); i++)
    {
       if(StringFind(lowerHeadline, fearKeywords[i]) >= 0)
       {
          fearMatchCount++;
-         Print(" FEAR keyword found: '", fearKeywords[i], "' in: ", headline);
-         break; // Count once per article
+         Print("FEAR: '", fearKeywords[i], "' in: ", headline);
+         break;
       }
    }
-
-   // Check greed keywords
+   
    for(int i = 0; i < ArraySize(greedKeywords); i++)
    {
       if(StringFind(lowerHeadline, greedKeywords[i]) >= 0)
       {
          greedMatchCount++;
-         Print(" GREED keyword found: '", greedKeywords[i], "' in: ", headline);
-         break; // Count once per article
+         Print("GREED: '", greedKeywords[i], "' in: ", headline);
+         break;
       }
    }
 }
 
 //+------------------------------------------------------------------+
-//| GET TRADING SIGNAL FROM SENTIMENT                                |
+//| GET TRADING SIGNAL                                               |
 //+------------------------------------------------------------------+
 int GetSentimentSignal()
 {
-   int totalMatches = fearMatchCount + greedMatchCount;
-
-   // Need minimum keyword matches for confidence
-   if(totalMatches < InpMinKeywordMatches)
-      return 0;
-
-   // Get technical indicators
+   if(fearMatchCount + greedMatchCount < InpMinKeywordMatches) return 0;
+   
    double atrBuf[1], trendBuf[1];
    if(CopyBuffer(atrHandle, 0, 1, 1, atrBuf) < 1) return 0;
    if(CopyBuffer(trendHandle, 0, 1, 1, trendBuf) < 1) return 0;
-
+   
    double currentPrice = SymbolInfoDouble(_Symbol, SYMBOL_BID);
    double trendEMA = trendBuf[0];
-
    bool uptrend = (currentPrice > trendEMA);
    bool downtrend = (currentPrice < trendEMA);
-
-   // CONTRARIAN LOGIC: Fear = BUY, Greed = SELL
-   if(currentSentiment <= InpBuyThreshold) // Extreme fear -> BUY
+   
+   // CONTRARIAN SIGNAL LOGIC FOR FOREX/GOLD:
+   // FEAR = BUY safe havens (Gold, USD, JPY)
+   // GREED = SELL risk currencies (EUR, GBP, AUD)
+   
+   if(currentSentiment <= InpBuyThreshold)
    {
       if(!InpUseTrendFilter || (InpUseTrendFilter && uptrend))
       {
-         Print(" TRADE SIGNAL: BUY");
-         Print(" Sentiment: ", DoubleToString(currentSentiment, 2), " (Fear)");
-         Print(" Fear Keywords: ", fearMatchCount, " | Greed: ", greedMatchCount);
+         Print("TRADE SIGNAL: BUY (Fear = ", DoubleToString(currentSentiment, 2), ")");
+         Print("Reason: Market fear drives money into safe havens");
          return 1;
       }
    }
-   else if(currentSentiment >= InpSellThreshold) // Extreme greed -> SELL
+   else if(currentSentiment >= InpSellThreshold)
    {
       if(!InpUseTrendFilter || (InpUseTrendFilter && downtrend))
       {
-         Print(" TRADE SIGNAL: SELL");
-         Print(" Sentiment: ", DoubleToString(currentSentiment, 2), " (Greed)");
-         Print(" Fear Keywords: ", fearMatchCount, " | Greed: ", greedMatchCount);
+         Print("TRADE SIGNAL: SELL (Greed = ", DoubleToString(currentSentiment, 2), ")");
+         Print("Reason: Market greed drives money into risk assets");
          return -1;
       }
    }
-
    return 0;
 }
 
@@ -335,94 +412,105 @@ void ExecuteTrade(int signal)
 {
    MqlTick tick;
    if(!SymbolInfoTick(_Symbol, tick)) return;
-
-   // Get ATR for dynamic stops
+   
    double atrBuf[1];
    if(CopyBuffer(atrHandle, 0, 1, 1, atrBuf) < 1) return;
    double atr = atrBuf[0];
-
+   
    double slDistance = atr * InpATRMultiplierSL;
    double tpDistance = atr * InpATRMultiplierTP;
-
-   // Position sizing
+   
    double accountBalance = AccountInfoDouble(ACCOUNT_BALANCE);
    double riskAmount = accountBalance * (InpRiskPercent / 100.0);
-   double lotSize = riskAmount / slDistance;
-
-   // Normalize lot size
+   double tickValue = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_VALUE);
+   double tickSize = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_SIZE);
+   
+   if(tickSize == 0 || tickValue == 0) return;
+   
+   double slPoints = slDistance / tickSize;
+   double lotSize = riskAmount / (slPoints * tickValue);
+   
    double minLot = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MIN);
    double maxLot = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MAX);
    double lotStep = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_STEP);
-
+   
    if(lotSize < minLot) lotSize = minLot;
    if(lotSize > maxLot) lotSize = maxLot;
    if(lotStep > 0) lotSize = MathRound(lotSize / lotStep) * lotStep;
-
+   
+   // Scale lot size when multiple positions open
+   int openPositions = CountConcurrentPositions();
+   if(openPositions > 0)
+   {
+      lotSize = lotSize * (1.0 / (openPositions + 1));
+      if(lotSize < minLot) lotSize = minLot;
+   }
+   
    double sl, tp;
    bool success = false;
-   string comment = "";
-
-   if(signal == 1) // BUY (Fear)
+   
+   if(signal == 1)  // BUY (Fear = safe havens)
    {
       sl = tick.ask - slDistance;
       tp = tick.ask + tpDistance;
-      comment = StringFormat("NEWS_FEAR_%.2f", currentSentiment);
-      success = trade.Buy(lotSize, _Symbol, tick.ask, sl, tp, comment);
+      success = trade.Buy(lotSize, _Symbol, 0, sl, tp, "NEWS_FEAR_BUY");
    }
-   else if(signal == -1) // SELL (Greed)
+   else if(signal == -1)  // SELL (Greed = risk assets)
    {
       sl = tick.bid + slDistance;
       tp = tick.bid - tpDistance;
-      comment = StringFormat("NEWS_GREED_%.2f", currentSentiment);
-      success = trade.Sell(lotSize, _Symbol, tick.bid, sl, tp, comment);
+      success = trade.Sell(lotSize, _Symbol, 0, sl, tp, "NEWS_GREED_SELL");
    }
-
+   
    if(success)
    {
-      Print(" ORDER EXECUTED");
-      Print(" Sentiment Score: ", DoubleToString(currentSentiment, 2));
-      Print(" Fear/Greed: ", fearMatchCount, "/", greedMatchCount);
+      Print("═══ ORDER EXECUTED SUCCESSFULLY ═══");
+      Print("Signal: ", signal == 1 ? "BUY" : "SELL");
+      Print("Sentiment Score: ", DoubleToString(currentSentiment, 2));
+      Print("Fear/Greed: ", fearMatchCount, "/", greedMatchCount);
+      Print("Lot Size: ", lotSize);
+      Print("SL Distance: ", slDistance, " | TP Distance: ", tpDistance);
+      Print("Open Positions: ", CountConcurrentPositions(), "/", InpMaxConcurrentOrders);
+      Print("Daily Trades: ", dailyTrades + 1, "/", InpMaxDailyTrades);
+      Print("══════════════════════════════════");
       dailyTrades++;
    }
    else
    {
-      Print(" Order failed | Error: ", GetLastError());
+      Print("Order failed | Error: ", GetLastError());
    }
 }
 
 //+------------------------------------------------------------------+
 //| HELPER: String to lowercase                                      |
 //+------------------------------------------------------------------+
-string StrToLower(string str)
+string ToLower(string str)
 {
    string result = "";
    for(int i = 0; i < StringLen(str); i++)
    {
       ushort ch = StringGetCharacter(str, i);
       if(ch >= 65 && ch <= 90)
-         ch += 32;
-      result += CharToString((char)ch);
+         ch = ch + 32;
+      result = result + CharToString(ch);
    }
    return result;
 }
 
 //+------------------------------------------------------------------+
-//| HELPER: Trim whitespace                                          |
+//| HELPER: String replace all                                       |
 //+------------------------------------------------------------------+
-string StrTrim(string str)
+string ReplaceString(string str, string find, string replace)
 {
-   int start = 0;
-   int end = StringLen(str) - 1;
-
-   // Find first non-space
-   while(start <= end && StringGetCharacter(str, start) == 32)
-      start++;
-
-   // Find last non-space
-   while(end >= start && StringGetCharacter(str, end) == 32)
-      end--;
-
-   return StringSubstr(str, start, end - start + 1);
+   int pos = 0;
+   int findLen = StringLen(find);
+   
+   while((pos = StringFind(str, find, pos)) >= 0)
+   {
+      str = StringSubstr(str, 0, pos) + replace + StringSubstr(str, pos + findLen);
+      pos = pos + StringLen(replace);
+   }
+   return str;
 }
 
 //+------------------------------------------------------------------+
@@ -430,14 +518,12 @@ string StrTrim(string str)
 //+------------------------------------------------------------------+
 void OnDeinit(const int reason)
 {
-   if(atrHandle != INVALID_HANDLE)
-      IndicatorRelease(atrHandle);
-   if(trendHandle != INVALID_HANDLE)
-      IndicatorRelease(trendHandle);
-
+   if(atrHandle != INVALID_HANDLE) IndicatorRelease(atrHandle);
+   if(trendHandle != INVALID_HANDLE) IndicatorRelease(trendHandle);
+   
    Print("══════════════════════════════════════════════════════════════");
-   Print("  NEWS SENTIMENT EA SHUTDOWN");
-   Print("  Today's trades: ", dailyTrades);
+   Print("FOREX & GOLD NEWS EA SHUTDOWN");
+   Print("Trades today: ", dailyTrades);
    Print("══════════════════════════════════════════════════════════════");
 }
 //+------------------------------------------------------------------+
